@@ -1,8 +1,9 @@
 //! Native Win32 window, controls, and CPU-painted setup stepper.
 use std::ffi::c_void;
+use std::mem::size_of;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{GlobalFree, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_WINDOW, CreateFontW, CreatePen,
     CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DeleteObject, DrawFocusRect, DrawTextW,
@@ -10,7 +11,13 @@ use windows_sys::Win32::Graphics::Gdi::{
     LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PS_SOLID, RoundRect, SelectObject, SetBkColor, SetBkMode,
     SetTextColor, TRANSPARENT, UpdateWindow,
 };
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
+use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX, SS_PATHELLIPSIS};
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -34,7 +41,6 @@ const ID_TARGET_LIST: u16 = 602;
 const ID_GAME_NAME: u16 = 603;
 const ID_GAME_DIRECTORY: u16 = 604;
 const ID_INI_PATH: u16 = 605;
-const ID_LAUNCHER_PATH: u16 = 606;
 const ID_SETTINGS_STATUS: u16 = 607;
 const ID_TARGET_PATH: u16 = 608;
 const ID_GAME_CONTINUE: u16 = 620;
@@ -43,16 +49,17 @@ const ID_GAME_CUSTOM: u16 = 622;
 const ID_GAME_BACK_CUSTOM: u16 = 623;
 const ID_PREFERENCES_BROWSE_GAME: u16 = 630;
 const ID_PREFERENCES_BROWSE_INI: u16 = 631;
-const ID_PREFERENCES_SCAN_INI: u16 = 632;
-const ID_PREFERENCES_BROWSE_LAUNCHER: u16 = 633;
-const ID_PREFERENCES_OPEN_LAUNCHER: u16 = 634;
+const ID_SETTINGS_CHECK_AGAIN: u16 = 632;
 const ID_TARGET_BROWSE: u16 = 640;
 const ID_RESUME: u16 = 650;
 const ID_START_OVER: u16 = 651;
 const ID_BACK: u16 = 660;
 const ID_NEXT: u16 = 661;
 const ID_SAVE: u16 = 662;
-const TIMER_LAUNCHER: usize = 1;
+const ID_SAVE_ONLY: u16 = 663;
+const ID_COPY_TARGET: u16 = 670;
+const ID_COPY_INI: u16 = 671;
+const TIMER_SETTINGS_FILE: usize = 1;
 const CONTROL_HEIGHT: i32 = 27;
 
 #[derive(Clone, Copy)]
@@ -74,7 +81,7 @@ impl Bounds {
     }
 }
 
-pub(super) fn run(wizard: SetupWizard) -> Result<Option<crate::config::AppConfig>, String> {
+pub(super) fn run(wizard: SetupWizard) -> Result<Option<super::state::SetupCompletion>, String> {
     let instance = unsafe { GetModuleHandleW(null()) };
     if instance.is_null() {
         return Err("Windows could not load the application instance.".to_owned());
@@ -185,6 +192,8 @@ struct WindowState {
     game_list: HWND,
     target_list: HWND,
     game_name_edit: HWND,
+    target_path_display: HWND,
+    ini_path_display: HWND,
     game_options: Vec<super::state::GameOption>,
     target_candidates: Vec<LaunchCandidate>,
     selected_game_index: Option<usize>,
@@ -236,6 +245,8 @@ impl WindowState {
             game_list: null_mut(),
             target_list: null_mut(),
             game_name_edit: null_mut(),
+            target_path_display: null_mut(),
+            ini_path_display: null_mut(),
             game_options: Vec::new(),
             target_candidates: Vec::new(),
             selected_game_index: None,
@@ -264,6 +275,8 @@ impl WindowState {
         self.game_list = null_mut();
         self.target_list = null_mut();
         self.game_name_edit = null_mut();
+        self.target_path_display = null_mut();
+        self.ini_path_display = null_mut();
         self.game_options.clear();
         self.target_candidates.clear();
         self.selected_game_index = None;
@@ -355,17 +368,17 @@ impl WindowState {
                     parent,
                     "This folder is used to find the game's launcher and launch options.",
                     CONTENT_X,
-                    260,
+                    282,
                     CONTENT_WIDTH - 18,
-                    42,
+                    36,
                 )?;
-                self.create_button(parent, "Continue", ID_GAME_CONTINUE, CONTENT_X, 321, 140)?;
+                self.create_button(parent, "Continue", ID_GAME_CONTINUE, CONTENT_X, 329, 140)?;
                 self.create_button(
                     parent,
                     "Choose another game",
                     ID_GAME_MANUAL,
                     CONTENT_X + 156,
-                    321,
+                    329,
                     190,
                 )?;
             }
@@ -386,17 +399,17 @@ impl WindowState {
                         parent,
                         "Choose the folder containing the game executable.",
                         CONTENT_X,
-                        289,
+                        309,
                         CONTENT_WIDTH - 18,
-                        40,
+                        34,
                     )?;
-                    self.create_button(parent, "Continue", ID_GAME_CONTINUE, CONTENT_X, 340, 140)?;
+                    self.create_button(parent, "Continue", ID_GAME_CONTINUE, CONTENT_X, 352, 140)?;
                     self.create_button(
                         parent,
                         "Choose a supported game",
                         ID_GAME_BACK_CUSTOM,
                         CONTENT_X + 156,
-                        340,
+                        352,
                         210,
                     )?;
                     return Ok(());
@@ -531,19 +544,14 @@ impl WindowState {
         )?;
         self.create_button(
             parent,
-            "Browse for file...",
+            "Browse...",
             ID_PREFERENCES_BROWSE_INI,
             CONTENT_X + CONTENT_WIDTH - 132,
             166,
             114,
         )?;
 
-        let preferences_exists = self
-            .wizard
-            .session
-            .preferences_ini
-            .as_ref()
-            .is_some_and(|path| path.is_file());
+        let preferences_exists = self.wizard.settings_file_exists();
         self.settings_file_found = preferences_exists;
         let status_text = if preferences_exists {
             "Settings file found. You can continue."
@@ -561,87 +569,25 @@ impl WindowState {
             ID_SETTINGS_STATUS,
         )?;
 
-        if !preferences_exists {
-            let instruction = if self.wizard.launcher_process.is_some() {
-                "Finish the game's initial setup and close the launcher. This page checks again automatically."
-            } else if self.wizard.session.launcher_executable.is_some() {
-                "Open the official launcher to create this file. We will check again when it closes."
-            } else {
-                "No official launcher is selected. Browse to one below, or browse for an existing settings file."
-            };
-            self.create_label(parent, instruction, CONTENT_X, 233, CONTENT_WIDTH - 18, 44)?;
-            self.create_label(parent, "Official launcher", CONTENT_X, 286, 220, 22)?;
-            let launcher = self
-                .wizard
-                .session
-                .launcher_executable
-                .as_ref()
-                .map_or_else(String::new, |path| path.display().to_string());
-            if launcher.is_empty() {
-                self.create_label(
-                    parent,
-                    "No launcher selected",
-                    CONTENT_X,
-                    309,
-                    CONTENT_WIDTH - 144,
-                    28,
-                )?;
-            } else {
-                self.create_edit(
-                    parent,
-                    &launcher,
-                    Bounds::new(CONTENT_X, 309, CONTENT_WIDTH - 144, CONTROL_HEIGHT),
-                    ID_LAUNCHER_PATH,
-                    true,
-                )?;
-            }
-            self.create_button(
-                parent,
-                "Browse launcher...",
-                ID_PREFERENCES_BROWSE_LAUNCHER,
-                CONTENT_X + CONTENT_WIDTH - 132,
-                309,
-                114,
-            )?;
-            let open_label = if self.wizard.launcher_process.is_some() {
-                "Launcher is open"
-            } else {
-                "Open official launcher"
-            };
-            let open_button = self.create_button(
-                parent,
-                open_label,
-                ID_PREFERENCES_OPEN_LAUNCHER,
-                CONTENT_X,
-                353,
-                220,
-            )?;
-            let can_open = self
-                .wizard
-                .session
-                .launcher_executable
-                .as_ref()
-                .is_some_and(|path| path.is_file())
-                && self.wizard.launcher_process.is_none();
-            unsafe {
-                EnableWindow(open_button, i32::from(can_open));
-            }
-            self.create_button(
-                parent,
-                "Check again",
-                ID_PREFERENCES_SCAN_INI,
-                CONTENT_X + 236,
-                353,
-                150,
-            )?;
-            self.create_label(
-                parent,
-                "Next becomes available when the settings file exists.",
-                CONTENT_X,
-                397,
-                CONTENT_WIDTH - 18,
-                32,
-            )?;
+        let instructions = if self.wizard.selected_profile().is_some() {
+            "If missing, open the game or its launcher normally to create this file. This page checks automatically; choose Check again to refresh now."
+        } else {
+            "Choose an existing settings file for this custom game. This page checks automatically; choose Check again to refresh now."
+        };
+        self.create_label(parent, instructions, CONTENT_X, 242, CONTENT_WIDTH - 18, 48)?;
+        let check_button = self.create_button(
+            parent,
+            "Check again",
+            ID_SETTINGS_CHECK_AGAIN,
+            CONTENT_X,
+            306,
+            150,
+        )?;
+        unsafe {
+            EnableWindow(
+                check_button,
+                i32::from(!self.settings_file_found && !preferences.is_empty()),
+            );
         }
 
         self.create_button(parent, "Back", ID_BACK, CONTENT_X, 557, 112)?;
@@ -725,7 +671,8 @@ impl WindowState {
 
     fn target_rows(&mut self) -> Vec<String> {
         self.selected_target_index = None;
-        self.target_candidates
+        let rows: Vec<String> = self
+            .target_candidates
             .iter()
             .enumerate()
             .map(|(index, candidate)| {
@@ -746,7 +693,11 @@ impl WindowState {
                     .unwrap_or("Executable");
                 format!("{label}  -  {executable}")
             })
-            .collect()
+            .collect();
+        if self.selected_target_index.is_none() && !rows.is_empty() {
+            self.selected_target_index = Some(0);
+        }
+        rows
     }
 
     fn create_review_page(&mut self, parent: HWND) -> Result<(), String> {
@@ -757,56 +708,81 @@ impl WindowState {
             .game_name
             .clone()
             .unwrap_or_else(|| "Custom game".to_owned());
-        self.create_edit(
+        self.create_control(
             parent,
+            "STATIC",
             &game_name,
-            Bounds::new(CONTENT_X, 168, CONTENT_WIDTH - 18, CONTROL_HEIGHT),
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
+            Bounds::new(CONTENT_X, 168, CONTENT_WIDTH - 18, 30),
             ID_GAME_NAME,
-            true,
         )?;
         self.create_label(parent, "Launch target", CONTENT_X, 220, 180, 22)?;
-        self.create_edit(
+        let target_path = self.wizard.session.target_executable.as_ref().map_or_else(
+            || "Not selected".to_owned(),
+            |path| path.display().to_string(),
+        );
+        self.target_path_display = self.create_control(
             parent,
-            &self.wizard.session.target_executable.as_ref().map_or_else(
-                || "Not selected".to_owned(),
-                |path| path.display().to_string(),
-            ),
-            Bounds::new(CONTENT_X, 243, CONTENT_WIDTH - 18, CONTROL_HEIGHT),
+            "STATIC",
+            &target_path,
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS,
+            Bounds::new(CONTENT_X, 246, CONTENT_WIDTH - 112, 26),
             ID_TARGET_PATH,
-            true,
+        )?;
+        self.create_button(
+            parent,
+            "Copy",
+            ID_COPY_TARGET,
+            CONTENT_X + CONTENT_WIDTH - 82,
+            243,
+            82,
         )?;
         self.create_label(parent, "Settings file", CONTENT_X, 305, 180, 22)?;
-        self.create_edit(
+        let ini_path = self.wizard.session.preferences_ini.as_ref().map_or_else(
+            || "Not selected".to_owned(),
+            |path| path.display().to_string(),
+        );
+        self.ini_path_display = self.create_control(
             parent,
-            &self.wizard.session.preferences_ini.as_ref().map_or_else(
-                || "Not selected".to_owned(),
-                |path| path.display().to_string(),
-            ),
-            Bounds::new(CONTENT_X, 328, CONTENT_WIDTH - 18, CONTROL_HEIGHT),
+            "STATIC",
+            &ini_path,
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS,
+            Bounds::new(CONTENT_X, 331, CONTENT_WIDTH - 112, 26),
             ID_INI_PATH,
-            true,
+        )?;
+        self.create_button(
+            parent,
+            "Copy",
+            ID_COPY_INI,
+            CONTENT_X + CONTENT_WIDTH - 82,
+            328,
+            82,
         )?;
         self.create_label(
             parent,
-            "The setup is saved beside this app. Original game files are not renamed or replaced.",
+            "Save setup only stores your choices. The resolution is updated the next time you run this app.",
             CONTENT_X,
             402,
             CONTENT_WIDTH - 18,
             48,
         )?;
         self.create_button(parent, "Back", ID_BACK, CONTENT_X, 557, 112)?;
+        self.create_button(parent, "Save & launch", ID_SAVE, CONTENT_X + 424, 557, 208)?;
         self.create_button(
             parent,
-            "Save setup and launch",
-            ID_SAVE,
-            CONTENT_X + 395,
+            "Save setup only",
+            ID_SAVE_ONLY,
+            CONTENT_X + 260,
             557,
-            211,
+            154,
         )?;
         Ok(())
     }
 
     fn create_status(&mut self, parent: HWND) -> Result<(), String> {
+        if self.wizard.current_page() == Page::SettingsFile && self.wizard.error.is_none() {
+            return Ok(());
+        }
         let (text, is_error) = if let Some(error) = self.wizard.error.as_ref() {
             (error.clone(), true)
         } else if let Some(status) = self.wizard.status.as_ref() {
@@ -969,16 +945,14 @@ impl WindowState {
             ID_GAME_BACK_CUSTOM => self.wizard.return_to_game_selection(),
             ID_PREFERENCES_BROWSE_GAME => self.wizard.browse_game_directory(),
             ID_PREFERENCES_BROWSE_INI => self.wizard.browse_ini(),
-            ID_PREFERENCES_SCAN_INI => self.wizard.refresh_ini(),
-            ID_PREFERENCES_BROWSE_LAUNCHER => self.wizard.browse_launcher(),
-            ID_PREFERENCES_OPEN_LAUNCHER => {
-                self.wizard.open_launcher();
-                self.update_launcher_timer(hwnd);
-            }
+            ID_SETTINGS_CHECK_AGAIN => self.wizard.refresh_ini(),
             ID_TARGET_BROWSE => self.wizard.browse_target(),
             ID_BACK => self.go_back(),
             ID_NEXT => self.go_next(),
-            ID_SAVE => self.wizard.finish_setup(),
+            ID_SAVE => self.wizard.finish_setup(true),
+            ID_SAVE_ONLY => self.wizard.finish_setup(false),
+            ID_COPY_TARGET => self.copy_review_value(hwnd, self.target_path_display),
+            ID_COPY_INI => self.copy_review_value(hwnd, self.ini_path_display),
             _ => {}
         }
 
@@ -988,7 +962,7 @@ impl WindowState {
             }
             return;
         }
-        self.update_launcher_timer(hwnd);
+        self.update_settings_file_timer(hwnd);
         self.rebuild_or_fail(hwnd);
     }
 
@@ -1039,7 +1013,7 @@ impl WindowState {
                 }
                 self.wizard.advance_from_target();
             }
-            Page::Review => self.wizard.finish_setup(),
+            Page::Review => self.wizard.finish_setup(true),
         }
     }
 
@@ -1070,25 +1044,50 @@ impl WindowState {
         }
     }
 
-    fn update_launcher_timer(&mut self, hwnd: HWND) {
-        if self.wizard.launcher_process.is_some() {
+    fn update_settings_file_timer(&mut self, hwnd: HWND) {
+        let should_poll = self.wizard.current_page() == Page::SettingsFile
+            && self.wizard.session.preferences_ini.is_some()
+            && !self.wizard.settings_file_exists();
+        if should_poll {
             let timer = unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(
                     hwnd,
-                    TIMER_LAUNCHER,
-                    800,
+                    TIMER_SETTINGS_FILE,
+                    1000,
                     None,
                 )
             };
             if timer == 0 {
                 self.wizard.set_error(
-                    "Windows could not monitor the launcher. Use Scan / refresh file after it closes.",
+                    "Windows could not monitor the settings file. Use Check again to refresh it.",
                 );
             }
         } else {
             unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, TIMER_LAUNCHER);
+                windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, TIMER_SETTINGS_FILE);
             }
+        }
+    }
+
+    fn handle_settings_file_timer(&mut self, hwnd: HWND) {
+        if !self.wizard.settings_file_exists() || self.settings_file_found {
+            return;
+        }
+        self.wizard.refresh_ini();
+        self.settings_file_found = true;
+        self.rebuild_or_fail(hwnd);
+        self.update_settings_file_timer(hwnd);
+    }
+
+    fn copy_review_value(&mut self, hwnd: HWND, control: HWND) {
+        let value = window_text(control);
+        if value.is_empty() {
+            self.wizard.set_error("There is no value to copy.");
+            return;
+        }
+        match copy_to_clipboard(hwnd, &value) {
+            Ok(()) => self.wizard.set_status("Copied to clipboard."),
+            Err(error) => self.wizard.set_error(error),
         }
     }
 
@@ -1298,6 +1297,9 @@ impl WindowState {
         } else {
             self.theme.muted
         };
+        unsafe {
+            FillRect(hdc, &rect, self.theme.sidebar_brush);
+        }
         if active {
             let brush = unsafe { CreateSolidBrush(accent) };
             let pen = unsafe { CreatePen(PS_SOLID, 1, accent) };
@@ -1400,10 +1402,7 @@ impl WindowState {
         let disabled = item.itemState & ODS_DISABLED != 0;
         let selected = item.itemState & ODS_SELECTED != 0;
         let id = item.CtlID as u16;
-        let primary = matches!(
-            id,
-            ID_GAME_CONTINUE | ID_RESUME | ID_NEXT | ID_SAVE | ID_PREFERENCES_OPEN_LAUNCHER
-        );
+        let primary = matches!(id, ID_GAME_CONTINUE | ID_RESUME | ID_NEXT | ID_SAVE);
         let fill = if primary && !disabled {
             self.theme.accent
         } else if selected && !disabled {
@@ -1420,6 +1419,9 @@ impl WindowState {
         };
         let brush = unsafe { CreateSolidBrush(fill) };
         let pen = unsafe { CreatePen(PS_SOLID, 1, self.theme.border) };
+        unsafe {
+            FillRect(hdc, &rect, self.theme.window_brush);
+        }
         let old_brush = unsafe { SelectObject(hdc, brush as _) };
         let old_pen = unsafe { SelectObject(hdc, pen as _) };
         unsafe {
@@ -1495,6 +1497,7 @@ unsafe extern "system" fn window_proc(
     let state = unsafe { &mut *pointer };
     match message {
         WM_CREATE => {
+            state.update_settings_file_timer(hwnd);
             state.rebuild_or_fail(hwnd);
             0
         }
@@ -1543,8 +1546,10 @@ unsafe extern "system" fn window_proc(
                         state.theme.warning
                     }
                 } else if control_id == i32::from(ID_GAME_NAME)
-                    && message == WM_CTLCOLOREDIT
-                    && (GetWindowLongPtrW(control, GWL_STYLE) as u32 & ES_READONLY as u32) != 0
+                    && (message == WM_CTLCOLORSTATIC
+                        || (message == WM_CTLCOLOREDIT
+                            && (GetWindowLongPtrW(control, GWL_STYLE) as u32 & ES_READONLY as u32)
+                                != 0))
                 {
                     state.theme.accent
                 } else {
@@ -1568,11 +1573,8 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_ERASEBKGND => 1,
-        WM_TIMER if wparam == TIMER_LAUNCHER => {
-            if state.wizard.handle_launcher_exit() {
-                state.update_launcher_timer(hwnd);
-                state.rebuild_or_fail(hwnd);
-            }
+        WM_TIMER if wparam == TIMER_SETTINGS_FILE => {
+            state.handle_settings_file_timer(hwnd);
             0
         }
         WM_CLOSE => {
@@ -1690,6 +1692,41 @@ fn window_text(hwnd: HWND) -> String {
     let mut buffer = vec![0_u16; length as usize + 1];
     let written = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
     String::from_utf16_lossy(&buffer[..written.max(0) as usize])
+}
+
+fn copy_to_clipboard(hwnd: HWND, value: &str) -> Result<(), String> {
+    let value = wide(value);
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return Err("Windows could not open the clipboard.".to_owned());
+        }
+        let memory = GlobalAlloc(GMEM_MOVEABLE, value.len() * size_of::<u16>());
+        if memory.is_null() {
+            CloseClipboard();
+            return Err("Windows could not allocate clipboard memory.".to_owned());
+        }
+        let destination = GlobalLock(memory).cast::<u16>();
+        if destination.is_null() {
+            GlobalFree(memory);
+            CloseClipboard();
+            return Err("Windows could not access clipboard memory.".to_owned());
+        }
+        std::ptr::copy_nonoverlapping(value.as_ptr(), destination, value.len());
+        GlobalUnlock(memory);
+
+        if EmptyClipboard() == 0 {
+            GlobalFree(memory);
+            CloseClipboard();
+            return Err("Windows could not clear the clipboard.".to_owned());
+        }
+        if SetClipboardData(CF_UNICODETEXT as u32, memory as _).is_null() {
+            GlobalFree(memory);
+            CloseClipboard();
+            return Err("Windows could not copy the path to the clipboard.".to_owned());
+        }
+        CloseClipboard();
+    }
+    Ok(())
 }
 
 fn show_message_box(hwnd: HWND, title: &str, message: &str) {

@@ -1,6 +1,5 @@
 //! Setup wizard state, validation, and game/profile selection.
 use std::path::{Path, PathBuf};
-use std::process::Child;
 
 use rfd::FileDialog;
 
@@ -60,6 +59,11 @@ pub(super) struct GameOption {
     pub(super) detected: bool,
 }
 
+pub(crate) struct SetupCompletion {
+    pub(crate) config: AppConfig,
+    pub(crate) launch_after_setup: bool,
+}
+
 pub(super) struct SetupWizard {
     pub(super) application_directory: PathBuf,
     pub(super) final_config_path: PathBuf,
@@ -70,10 +74,9 @@ pub(super) struct SetupWizard {
     pub(super) session: SetupSession,
     pub(super) resume_session: bool,
     pub(super) custom_game_name: String,
-    pub(super) launcher_process: Option<Child>,
     pub(super) status: Option<String>,
     pub(super) error: Option<String>,
-    pub(super) output: Option<AppConfig>,
+    pub(super) output: Option<SetupCompletion>,
 }
 
 impl SetupWizard {
@@ -127,7 +130,6 @@ impl SetupWizard {
             session,
             resume_session,
             custom_game_name,
-            launcher_process: None,
             status: None,
             error: None,
             output: None,
@@ -159,6 +161,7 @@ impl SetupWizard {
                     || !self.custom_game_name.trim().is_empty())
                     && self.session.game_directory.is_dir()
             }
+
             Page::SettingsFile => self
                 .session
                 .preferences_ini
@@ -174,6 +177,13 @@ impl SetupWizard {
             }
             Page::Review => false,
         }
+    }
+
+    pub(super) fn settings_file_exists(&self) -> bool {
+        self.session
+            .preferences_ini
+            .as_ref()
+            .is_some_and(|path| path.is_file())
     }
 
     pub(super) fn can_visit(&self, page: Page) -> bool {
@@ -433,7 +443,8 @@ impl SetupWizard {
         ) {
             if path.is_file() {
                 self.session.preferences_ini = Some(path);
-                self.set_status("Settings file selected.");
+                self.status = None;
+                self.clear_error();
                 self.persist_session();
             } else {
                 self.set_error("The selected settings file does not exist.");
@@ -442,88 +453,10 @@ impl SetupWizard {
     }
 
     pub(super) fn refresh_ini(&mut self) {
-        let Some(path) = self.session.preferences_ini.as_ref() else {
-            self.set_status("Browse for an existing settings file before checking again.");
-            return;
-        };
-        if path.is_file() {
-            self.set_status(format!("Settings file found: {}", path.display()));
+        if self.settings_file_exists() {
+            self.status = None;
+            self.clear_error();
             self.persist_session();
-        } else {
-            self.set_status(format!(
-                "Settings file not found at {}. Open the official launcher or choose an existing file.",
-                path.display()
-            ));
-        }
-    }
-
-    pub(super) fn browse_launcher(&mut self) {
-        if let Some(path) = self.pick_file("Select the game's official launcher", "exe") {
-            self.session.launcher_executable = Some(path);
-            self.set_status("Official launcher selected.");
-            self.persist_session();
-        }
-    }
-
-    pub(super) fn open_launcher(&mut self) {
-        let Some(launcher) = self.session.launcher_executable.clone() else {
-            self.set_error("Choose or detect the game's official launcher first.");
-            return;
-        };
-        if !launcher.is_file() {
-            self.set_error(format!(
-                "The selected launcher does not exist: {}",
-                launcher.display()
-            ));
-            return;
-        }
-        match std::process::Command::new(&launcher)
-            .current_dir(&self.session.game_directory)
-            .spawn()
-        {
-            Ok(child) => {
-                self.launcher_process = Some(child);
-                self.set_status(
-                    "Opened the official launcher. Finish its setup and close it; this page will check for the settings file automatically.",
-                );
-            }
-            Err(error) => self.set_error(format!(
-                "Could not open the game launcher {}: {error}",
-                launcher.display()
-            )),
-        }
-    }
-
-    pub(super) fn handle_launcher_exit(&mut self) -> bool {
-        let Some(child) = self.launcher_process.as_mut() else {
-            return false;
-        };
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                self.launcher_process = None;
-                if self
-                    .session
-                    .preferences_ini
-                    .as_ref()
-                    .is_some_and(|path| path.is_file())
-                {
-                    self.set_status(format!(
-                        "The launcher closed (exit status {status}) and the preferences file now exists."
-                    ));
-                    self.persist_session();
-                } else {
-                    self.set_status(
-                        "The settings file is still missing. Browse for an existing file or check again.",
-                    );
-                }
-                true
-            }
-            Ok(None) => false,
-            Err(error) => {
-                self.launcher_process = None;
-                self.set_error(format!("Could not check the launcher status: {error}"));
-                true
-            }
         }
     }
 
@@ -624,7 +557,7 @@ impl SetupWizard {
         self.persist_session();
     }
 
-    pub(super) fn finish_setup(&mut self) {
+    pub(super) fn finish_setup(&mut self, launch_after_setup: bool) {
         let Some(target_executable) = self.session.target_executable.clone() else {
             self.set_error("Select an executable to continue.");
             return;
@@ -692,7 +625,10 @@ impl SetupWizard {
                 ));
             }
         }
-        self.output = Some(config);
+        self.output = Some(SetupCompletion {
+            config,
+            launch_after_setup,
+        });
     }
 
     pub(super) fn reset_session(&mut self) {
