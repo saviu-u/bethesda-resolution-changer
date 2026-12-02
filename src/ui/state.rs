@@ -1,5 +1,5 @@
 //! Setup wizard state, validation, and game/profile selection.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 
 use rfd::FileDialog;
@@ -13,7 +13,7 @@ use crate::detection::{DetectedGame, LaunchCandidate, TargetKind, detect_games};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     Game,
-    Preferences,
+    SettingsFile,
     LaunchTarget,
     Review,
 }
@@ -21,7 +21,7 @@ pub(super) enum Page {
 impl Page {
     pub(super) const ALL: [Self; 4] = [
         Self::Game,
-        Self::Preferences,
+        Self::SettingsFile,
         Self::LaunchTarget,
         Self::Review,
     ];
@@ -29,7 +29,7 @@ impl Page {
     pub(super) fn index(self) -> usize {
         match self {
             Self::Game => 0,
-            Self::Preferences => 1,
+            Self::SettingsFile => 1,
             Self::LaunchTarget => 2,
             Self::Review => 3,
         }
@@ -38,7 +38,7 @@ impl Page {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Game => "Game",
-            Self::Preferences => "Preferences",
+            Self::SettingsFile => "Settings file",
             Self::LaunchTarget => "Launch target",
             Self::Review => "Review",
         }
@@ -47,7 +47,7 @@ impl Page {
     pub(super) fn subtitle(self) -> &'static str {
         match self {
             Self::Game => "Choose the game this setup will configure.",
-            Self::Preferences => "Choose the game's existing resolution settings file.",
+            Self::SettingsFile => "Find or create the game's settings file.",
             Self::LaunchTarget => "Choose which game executable Steam or Proton should start.",
             Self::Review => "Check the selected files before saving your setup.",
         }
@@ -146,7 +146,7 @@ impl SetupWizard {
             SetupStep::ManualEntry | SetupStep::DetectedGame | SetupStep::ChooseProfile => {
                 Page::Game
             }
-            SetupStep::SelectPaths => Page::Preferences,
+            SetupStep::SelectPaths => Page::SettingsFile,
             SetupStep::SelectTarget => Page::LaunchTarget,
             SetupStep::Review => Page::Review,
         }
@@ -155,10 +155,11 @@ impl SetupWizard {
     pub(super) fn page_is_complete(&self, page: Page) -> bool {
         match page {
             Page::Game => {
-                self.session.selected_profile_id.is_some()
-                    || !self.custom_game_name.trim().is_empty()
+                (self.session.selected_profile_id.is_some()
+                    || !self.custom_game_name.trim().is_empty())
+                    && self.session.game_directory.is_dir()
             }
-            Page::Preferences => self
+            Page::SettingsFile => self
                 .session
                 .preferences_ini
                 .as_ref()
@@ -188,7 +189,9 @@ impl SetupWizard {
         }
         self.session.step = match page {
             Page::Game => {
-                if self.session.manual_mode {
+                if self.is_custom_game_selected() {
+                    SetupStep::ManualEntry
+                } else if self.session.selected_profile_id.is_some() && self.session.manual_mode {
                     SetupStep::ChooseProfile
                 } else if self.session.detected_profile_id.is_some() {
                     SetupStep::DetectedGame
@@ -196,7 +199,7 @@ impl SetupWizard {
                     SetupStep::ManualEntry
                 }
             }
-            Page::Preferences => SetupStep::SelectPaths,
+            Page::SettingsFile => SetupStep::SelectPaths,
             Page::LaunchTarget => SetupStep::SelectTarget,
             Page::Review => SetupStep::Review,
         };
@@ -281,11 +284,19 @@ impl SetupWizard {
         }
 
         self.session.manual_mode = true;
-        self.session.game_directory = self.application_directory.clone();
         self.session.launcher_executable = self
             .detected_for(&profile.id)
             .and_then(DetectedGame::launcher)
             .map(|candidate| candidate.path.clone());
+        if self.session.launcher_executable.is_none() {
+            match crate::detection::known_launcher(profile, &self.session.game_directory) {
+                Ok(launcher) => self.session.launcher_executable = launcher,
+                Err(error) => {
+                    self.set_error(error);
+                    return;
+                }
+            }
+        }
         self.session.preferences_ini =
             Some(self.documents_directory.join(&profile.preferences_ini));
         self.session.target_executable = None;
@@ -303,7 +314,7 @@ impl SetupWizard {
         self.session.target_executable = None;
         self.session.target_kind = None;
         self.custom_game_name = "Custom game".to_owned();
-        self.session.step = SetupStep::SelectPaths;
+        self.session.step = SetupStep::ManualEntry;
         self.persist_session();
     }
 
@@ -320,25 +331,53 @@ impl SetupWizard {
         self.session.manual_mode = false;
         self.session.selected_profile_id = Some(profile_id.clone());
         self.session.game_name = Some(profile.name.clone());
-        self.session.game_directory = self.application_directory.clone();
         self.session.launcher_executable = self
             .detected_for(&profile_id)
             .and_then(DetectedGame::launcher)
             .map(|candidate| candidate.path.clone());
+        if self.session.launcher_executable.is_none() {
+            match crate::detection::known_launcher(profile, &self.session.game_directory) {
+                Ok(launcher) => self.session.launcher_executable = launcher,
+                Err(error) => {
+                    self.set_error(error);
+                    return;
+                }
+            }
+        }
         self.session.preferences_ini =
             Some(self.documents_directory.join(&profile.preferences_ini));
         self.session.target_executable = None;
         self.session.target_kind = None;
         self.auto_select_unique_target();
-        self.session.step = if self
-            .session
-            .preferences_ini
-            .as_ref()
-            .is_some_and(|path| path.is_file())
-        {
-            SetupStep::SelectTarget
+        self.session.step = SetupStep::SelectPaths;
+        self.persist_session();
+    }
+
+    pub(super) fn is_custom_game_selected(&self) -> bool {
+        self.session.selected_profile_id.is_none() && !self.custom_game_name.trim().is_empty()
+    }
+
+    pub(super) fn advance_from_game(&mut self) {
+        if !self.is_custom_game_selected() {
+            self.set_error("Enter a name for the custom game.");
+            return;
+        }
+        if !self.session.game_directory.is_dir() {
+            self.set_error("Choose an existing game installation folder.");
+            return;
+        }
+        self.session.game_name = Some(self.custom_game_name.trim().to_owned());
+        self.session.step = SetupStep::SelectPaths;
+        self.persist_session();
+    }
+
+    pub(super) fn return_to_game_selection(&mut self) {
+        self.custom_game_name.clear();
+        self.session.game_name = None;
+        self.session.step = if self.detected_games.len() > 1 {
+            SetupStep::ChooseProfile
         } else {
-            SetupStep::SelectPaths
+            SetupStep::ManualEntry
         };
         self.persist_session();
     }
@@ -380,28 +419,39 @@ impl SetupWizard {
     }
 
     pub(super) fn browse_ini(&mut self) {
-        if let Some(path) = self.pick_file("Select an existing preferences INI file", "ini") {
+        let initial_directory = self
+            .session
+            .preferences_ini
+            .as_ref()
+            .and_then(|path| path.parent())
+            .filter(|path| path.is_dir())
+            .unwrap_or(&self.documents_directory);
+        if let Some(path) = self.pick_file_in(
+            "Select an existing settings INI file",
+            "ini",
+            initial_directory,
+        ) {
             if path.is_file() {
                 self.session.preferences_ini = Some(path);
-                self.set_status("Preferences file selected.");
+                self.set_status("Settings file selected.");
                 self.persist_session();
             } else {
-                self.set_error("The selected preferences file does not exist.");
+                self.set_error("The selected settings file does not exist.");
             }
         }
     }
 
     pub(super) fn refresh_ini(&mut self) {
         let Some(path) = self.session.preferences_ini.as_ref() else {
-            self.set_status("Select a preferences file to scan.");
+            self.set_status("Browse for an existing settings file before checking again.");
             return;
         };
         if path.is_file() {
-            self.set_status(format!("Preferences file found: {}", path.display()));
+            self.set_status(format!("Settings file found: {}", path.display()));
             self.persist_session();
         } else {
-            self.status = Some(format!(
-                "Preferences file not found at {}. Open the launcher or select an existing INI file.",
+            self.set_status(format!(
+                "Settings file not found at {}. Open the official launcher or choose an existing file.",
                 path.display()
             ));
         }
@@ -434,7 +484,7 @@ impl SetupWizard {
             Ok(child) => {
                 self.launcher_process = Some(child);
                 self.set_status(
-                    "Opened the launcher. Finish its setup to create the preferences file, then scan again.",
+                    "Opened the official launcher. Finish its setup and close it; this page will check for the settings file automatically.",
                 );
             }
             Err(error) => self.set_error(format!(
@@ -462,9 +512,8 @@ impl SetupWizard {
                     ));
                     self.persist_session();
                 } else {
-                    self.status = Some(
-                        "The launcher closed, but the preferences file is still missing. Scan again or select an existing INI file."
-                            .to_owned(),
+                    self.set_status(
+                        "The settings file is still missing. Browse for an existing file or check again.",
                     );
                 }
                 true
@@ -479,9 +528,13 @@ impl SetupWizard {
     }
 
     fn pick_file(&self, title: &str, filter: &str) -> Option<PathBuf> {
+        self.pick_file_in(title, filter, &self.session.game_directory)
+    }
+
+    fn pick_file_in(&self, title: &str, filter: &str, directory: &Path) -> Option<PathBuf> {
         FileDialog::new()
             .set_title(title)
-            .set_directory(&self.session.game_directory)
+            .set_directory(directory)
             .add_filter(filter, &[filter])
             .pick_file()
     }
@@ -527,7 +580,7 @@ impl SetupWizard {
         }
     }
 
-    pub(super) fn advance_from_preferences(&mut self) {
+    pub(super) fn advance_from_settings_file(&mut self) {
         let Some(ini) = self.session.preferences_ini.as_ref() else {
             self.set_error("Select an existing preferences INI file to continue.");
             return;

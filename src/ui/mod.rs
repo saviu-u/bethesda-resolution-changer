@@ -1,5 +1,6 @@
 //! Native Windows setup wizard.
 mod state;
+mod theme;
 mod window;
 
 use std::path::PathBuf;

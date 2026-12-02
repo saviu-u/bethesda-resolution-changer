@@ -1,10 +1,16 @@
 //! Windows-specific access to user folders and display dimensions.
 use std::ffi::c_void;
+use std::mem::size_of;
 use std::path::PathBuf;
+
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 
 const CSIDL_PERSONAL: i32 = 0x0005;
 const SM_CXSCREEN: i32 = 0;
 const SM_CYSCREEN: i32 = 1;
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_PATH_NOT_FOUND: u32 = 3;
 
 #[link(name = "shell32")]
 unsafe extern "system" {
@@ -72,4 +78,42 @@ pub fn primary_screen_size() -> Result<(u32, u32), String> {
         return Err("Windows could not determine the primary display resolution.".to_owned());
     }
     Ok((width as u32, height as u32))
+}
+
+/// Returns the user's preferred application appearance, if Windows provides it.
+///
+/// # Errors
+///
+/// Returns an error if Windows cannot read the user's appearance setting for
+/// a reason other than the setting being unavailable.
+pub fn preferred_dark_mode() -> Result<Option<bool>, String> {
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let value = wide("AppsUseLightTheme");
+    let mut light_mode = 1_u32;
+    let mut data_size = size_of::<u32>() as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut light_mode as *mut u32).cast(),
+            &mut data_size,
+        )
+    };
+
+    if result == ERROR_SUCCESS {
+        return Ok(Some(light_mode == 0));
+    }
+    if result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND {
+        return Ok(None);
+    }
+    Err(format!(
+        "Windows could not read the user's appearance setting (error {result})."
+    ))
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }

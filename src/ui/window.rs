@@ -4,24 +4,24 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_GRAYTEXT,
-    COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontW, CreatePen,
-    CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_GUI_FONT, DEFAULT_PITCH, DeleteObject,
-    DrawFocusRect, DrawTextW, Ellipse, EndPaint, FF_DONTCARE, FW_BOLD, FillRect, GetStockObject,
-    GetSysColor, GetSysColorBrush, HDC, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PS_SOLID, RoundRect,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_WINDOW, CreateFontW, CreatePen,
+    CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DeleteObject, DrawFocusRect, DrawTextW,
+    Ellipse, EndPaint, FF_DONTCARE, FW_BOLD, FW_NORMAL, FillRect, GetSysColorBrush, HDC, HFONT,
+    LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PS_SOLID, RoundRect, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS};
+use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::state::{Page, SetupWizard};
+use super::theme::{self, Theme};
 use crate::config::SetupStep;
 use crate::detection::{LaunchCandidate, TargetKind};
 
 const CLASS_NAME: &str = "BethesdaResolutionChangerSetup";
-const WINDOW_TITLE: &str = "Bethesda Resolution Changer Setup";
+const WINDOW_TITLE: &str = "Bethesda Resolution Changer";
 const CLIENT_WIDTH: i32 = 940;
 const CLIENT_HEIGHT: i32 = 620;
 const SIDEBAR_WIDTH: i32 = 240;
@@ -35,9 +35,12 @@ const ID_GAME_NAME: u16 = 603;
 const ID_GAME_DIRECTORY: u16 = 604;
 const ID_INI_PATH: u16 = 605;
 const ID_LAUNCHER_PATH: u16 = 606;
+const ID_SETTINGS_STATUS: u16 = 607;
+const ID_TARGET_PATH: u16 = 608;
 const ID_GAME_CONTINUE: u16 = 620;
 const ID_GAME_MANUAL: u16 = 621;
 const ID_GAME_CUSTOM: u16 = 622;
+const ID_GAME_BACK_CUSTOM: u16 = 623;
 const ID_PREFERENCES_BROWSE_GAME: u16 = 630;
 const ID_PREFERENCES_BROWSE_INI: u16 = 631;
 const ID_PREFERENCES_SCAN_INI: u16 = 632;
@@ -77,6 +80,7 @@ pub(super) fn run(wizard: SetupWizard) -> Result<Option<crate::config::AppConfig
         return Err("Windows could not load the application instance.".to_owned());
     }
 
+    let mut state = WindowState::new(wizard, instance)?;
     let class_name = wide(CLASS_NAME);
     let icon = unsafe {
         LoadImageW(
@@ -106,14 +110,13 @@ pub(super) fn run(wizard: SetupWizard) -> Result<Option<crate::config::AppConfig
         return Err("Windows could not register the setup window.".to_owned());
     }
 
-    let mut state = WindowState::new(wizard, instance);
     let mut client = RECT {
         left: 0,
         top: 0,
         right: CLIENT_WIDTH,
         bottom: CLIENT_HEIGHT,
     };
-    let style = WS_OVERLAPPEDWINDOW & !(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    let style = (WS_OVERLAPPEDWINDOW & !(WS_THICKFRAME | WS_MAXIMIZEBOX)) | WS_CAPTION | WS_SYSMENU;
     if unsafe { AdjustWindowRectEx(&mut client, style, 0, 0) } == 0 {
         return Err("Windows could not size the setup window.".to_owned());
     }
@@ -138,12 +141,19 @@ pub(super) fn run(wizard: SetupWizard) -> Result<Option<crate::config::AppConfig
     if hwnd.is_null() {
         return Err("Windows could not create the setup window.".to_owned());
     }
+    if unsafe { SetWindowTextW(hwnd, title.as_ptr()) } == 0 {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+        return Err("Windows could not set the setup-window title.".to_owned());
+    }
     unsafe {
         SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
         SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon as isize);
         ShowWindow(hwnd, windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW);
         UpdateWindow(hwnd);
     }
+    state.apply_appearance(hwnd);
 
     let mut message = MSG::default();
     loop {
@@ -169,6 +179,8 @@ pub(super) fn run(wizard: SetupWizard) -> Result<Option<crate::config::AppConfig
 struct WindowState {
     wizard: SetupWizard,
     instance: HINSTANCE,
+    theme: Theme,
+    font: HFONT,
     controls: Vec<HWND>,
     game_list: HWND,
     target_list: HWND,
@@ -178,14 +190,48 @@ struct WindowState {
     selected_game_index: Option<usize>,
     selected_target_index: Option<usize>,
     status_is_error: bool,
+    settings_file_found: bool,
     fatal_error: Option<String>,
 }
 
 impl WindowState {
-    fn new(wizard: SetupWizard, instance: HINSTANCE) -> Self {
-        Self {
+    fn new(mut wizard: SetupWizard, instance: HINSTANCE) -> Result<Self, String> {
+        let theme = match Theme::load() {
+            Ok(theme) => theme,
+            Err(error) => {
+                wizard.set_status(format!(
+                    "Windows appearance could not be read: {error}. Using standard system colors."
+                ));
+                Theme::system()?
+            }
+        };
+        let face = wide("Segoe UI");
+        let font = unsafe {
+            CreateFontW(
+                -16,
+                0,
+                0,
+                0,
+                FW_NORMAL as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                OUT_DEFAULT_PRECIS as u32,
+                CLIP_DEFAULT_PRECIS as u32,
+                CLEARTYPE_QUALITY as u32,
+                (DEFAULT_PITCH | FF_DONTCARE) as u32,
+                face.as_ptr(),
+            )
+        };
+        if font.is_null() {
+            return Err("Windows could not create the application font.".to_owned());
+        }
+        Ok(Self {
             wizard,
             instance,
+            theme,
+            font,
             controls: Vec::new(),
             game_list: null_mut(),
             target_list: null_mut(),
@@ -195,7 +241,17 @@ impl WindowState {
             selected_game_index: None,
             selected_target_index: None,
             status_is_error: false,
+            settings_file_found: false,
             fatal_error: None,
+        })
+    }
+
+    fn apply_appearance(&mut self, hwnd: HWND) {
+        if let Err(error) = theme::set_dark_title_bar(hwnd, self.theme.dark) {
+            self.wizard.set_status(format!(
+                "{error} The window content still follows Windows colors."
+            ));
+            self.rebuild_or_fail(hwnd);
         }
     }
 
@@ -219,7 +275,7 @@ impl WindowState {
         } else {
             match self.wizard.current_page() {
                 Page::Game => self.create_game_page(hwnd)?,
-                Page::Preferences => self.create_preferences_page(hwnd)?,
+                Page::SettingsFile => self.create_settings_file_page(hwnd)?,
                 Page::LaunchTarget => self.create_target_page(hwnd)?,
                 Page::Review => self.create_review_page(hwnd)?,
             }
@@ -282,47 +338,70 @@ impl WindowState {
     fn create_game_page(&mut self, parent: HWND) -> Result<(), String> {
         match self.wizard.session.step {
             SetupStep::DetectedGame => {
-                let profile_name = self
-                    .wizard
-                    .selected_profile()
-                    .map_or("Detected game", |profile| profile.name.as_str());
+                let profile_name = self.wizard.selected_profile().map_or_else(
+                    || "Detected game".to_owned(),
+                    |profile| profile.name.clone(),
+                );
+                self.create_label(parent, "Detected game", CONTENT_X, 145, CONTENT_WIDTH, 22)?;
+                self.create_edit(
+                    parent,
+                    &profile_name,
+                    Bounds::new(CONTENT_X, 170, CONTENT_WIDTH - 18, CONTROL_HEIGHT),
+                    ID_GAME_NAME,
+                    true,
+                )?;
+                self.create_game_directory_row(parent, 222)?;
                 self.create_label(
                     parent,
-                    &format!("{profile_name} detected"),
+                    "This folder is used to find the game's launcher and launch options.",
                     CONTENT_X,
-                    145,
-                    CONTENT_WIDTH,
-                    30,
+                    260,
+                    CONTENT_WIDTH - 18,
+                    42,
                 )?;
-                self.create_label(
-                    parent,
-                    &format!(
-                        "Found in {}. The setup will use this game's mapped preferences file and scan its launch options.",
-                        self.wizard.application_directory.display()
-                    ),
-                    CONTENT_X,
-                    184,
-                    CONTENT_WIDTH - 20,
-                    72,
-                )?;
-                self.create_button(
-                    parent,
-                    "Continue with this game",
-                    ID_GAME_CONTINUE,
-                    CONTENT_X,
-                    288,
-                    220,
-                )?;
+                self.create_button(parent, "Continue", ID_GAME_CONTINUE, CONTENT_X, 321, 140)?;
                 self.create_button(
                     parent,
                     "Choose another game",
                     ID_GAME_MANUAL,
-                    CONTENT_X + 236,
-                    288,
+                    CONTENT_X + 156,
+                    321,
                     190,
                 )?;
             }
             SetupStep::ManualEntry | SetupStep::ChooseProfile => {
+                if self.wizard.is_custom_game_selected() {
+                    self.create_label(parent, "Custom game", CONTENT_X, 145, CONTENT_WIDTH, 24)?;
+                    self.create_label(parent, "Game name", CONTENT_X, 180, 160, 22)?;
+                    let name = self.wizard.custom_game_name.clone();
+                    self.game_name_edit = self.create_edit(
+                        parent,
+                        &name,
+                        Bounds::new(CONTENT_X, 204, CONTENT_WIDTH - 18, CONTROL_HEIGHT),
+                        ID_GAME_NAME,
+                        false,
+                    )?;
+                    self.create_game_directory_row(parent, 250)?;
+                    self.create_label(
+                        parent,
+                        "Choose the folder containing the game executable.",
+                        CONTENT_X,
+                        289,
+                        CONTENT_WIDTH - 18,
+                        40,
+                    )?;
+                    self.create_button(parent, "Continue", ID_GAME_CONTINUE, CONTENT_X, 340, 140)?;
+                    self.create_button(
+                        parent,
+                        "Choose a supported game",
+                        ID_GAME_BACK_CUSTOM,
+                        CONTENT_X + 156,
+                        340,
+                        210,
+                    )?;
+                    return Ok(());
+                }
+
                 let detected_only =
                     !self.wizard.session.manual_mode && self.wizard.detected_games.len() > 1;
                 let heading = if detected_only {
@@ -339,7 +418,7 @@ impl WindowState {
                     "LISTBOX",
                     "",
                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY as u32,
-                    Bounds::new(CONTENT_X, 184, CONTENT_WIDTH - 18, 262),
+                    Bounds::new(CONTENT_X, 184, CONTENT_WIDTH - 18, 184),
                     ID_GAME_LIST,
                 )?;
                 for (index, option) in options.iter().enumerate() {
@@ -365,14 +444,9 @@ impl WindowState {
                         SendMessageW(list, LB_SETCURSEL, index, 0);
                     }
                 }
-                let continue_button = self.create_button(
-                    parent,
-                    "Continue with selected game",
-                    ID_GAME_CONTINUE,
-                    CONTENT_X,
-                    470,
-                    240,
-                )?;
+                self.create_game_directory_row(parent, 384)?;
+                let continue_button =
+                    self.create_button(parent, "Continue", ID_GAME_CONTINUE, CONTENT_X, 440, 140)?;
                 unsafe {
                     EnableWindow(
                         continue_button,
@@ -382,20 +456,20 @@ impl WindowState {
                 if detected_only {
                     self.create_button(
                         parent,
-                        "Use manual setup",
+                        "Use all profiles",
                         ID_GAME_MANUAL,
-                        CONTENT_X + 256,
-                        470,
+                        CONTENT_X + 156,
+                        440,
                         170,
                     )?;
                 } else {
                     self.create_button(
                         parent,
-                        "Custom / unsupported game",
+                        "Custom game",
                         ID_GAME_CUSTOM,
-                        CONTENT_X + 256,
-                        470,
-                        220,
+                        CONTENT_X + 156,
+                        440,
+                        170,
                     )?;
                 }
             }
@@ -407,23 +481,7 @@ impl WindowState {
         Ok(())
     }
 
-    fn create_preferences_page(&mut self, parent: HWND) -> Result<(), String> {
-        let profile = self.wizard.selected_profile().cloned();
-        let custom = profile.is_none();
-        let mut y = 138;
-        if custom {
-            self.create_label(parent, "Game name", CONTENT_X, y, 150, 22)?;
-            let name = self.wizard.custom_game_name.clone();
-            self.game_name_edit = self.create_edit(
-                parent,
-                &name,
-                Bounds::new(CONTENT_X, y + 24, CONTENT_WIDTH - 18, CONTROL_HEIGHT),
-                ID_GAME_NAME,
-                false,
-            )?;
-            y += 69;
-        }
-
+    fn create_game_directory_row(&mut self, parent: HWND, y: i32) -> Result<(), String> {
         self.create_label(parent, "Game installation folder", CONTENT_X, y, 280, 22)?;
         let game_directory = self.wizard.session.game_directory.display().to_string();
         self.create_edit(
@@ -441,137 +499,158 @@ impl WindowState {
             y + 24,
             114,
         )?;
-        y += 64;
+        Ok(())
+    }
 
-        if let Some(profile) = profile.as_ref() {
-            self.create_label(parent, "Expected Documents path", CONTENT_X, y, 280, 22)?;
-            let expected_path = self
-                .wizard
-                .documents_directory
-                .join(&profile.preferences_ini)
-                .display()
-                .to_string();
-            self.create_label(
-                parent,
-                &expected_path,
-                CONTENT_X,
-                y + 23,
-                CONTENT_WIDTH - 18,
-                28,
-            )?;
-            y += 54;
-        }
-
-        self.create_label(
-            parent,
-            "Existing preferences INI file",
-            CONTENT_X,
-            y,
-            300,
-            22,
-        )?;
+    fn create_settings_file_page(&mut self, parent: HWND) -> Result<(), String> {
+        let profile = self.wizard.selected_profile();
         let preferences = self
             .wizard
             .session
             .preferences_ini
             .as_ref()
             .map_or_else(String::new, |path| path.display().to_string());
+        self.create_label(
+            parent,
+            if profile.is_some() {
+                "Expected settings file"
+            } else {
+                "Settings file"
+            },
+            CONTENT_X,
+            142,
+            280,
+            22,
+        )?;
         self.create_edit(
             parent,
             &preferences,
-            Bounds::new(CONTENT_X, y + 24, CONTENT_WIDTH - 144, CONTROL_HEIGHT),
+            Bounds::new(CONTENT_X, 166, CONTENT_WIDTH - 144, CONTROL_HEIGHT),
             ID_INI_PATH,
             true,
         )?;
         self.create_button(
             parent,
-            "Browse...",
+            "Browse for file...",
             ID_PREFERENCES_BROWSE_INI,
             CONTENT_X + CONTENT_WIDTH - 132,
-            y + 24,
+            166,
             114,
         )?;
-        y += 59;
-        self.create_label(
-            parent,
-            "The file must already exist. If it is missing, open the game launcher below to create it.",
-            CONTENT_X,
-            y,
-            CONTENT_WIDTH - 18,
-            38,
-        )?;
-        y += 43;
-        self.create_button(
-            parent,
-            "Scan / refresh file",
-            ID_PREFERENCES_SCAN_INI,
-            CONTENT_X,
-            y,
-            170,
-        )?;
-        y += 44;
 
-        self.create_label(
-            parent,
-            "Official launcher (optional if the INI already exists)",
-            CONTENT_X,
-            y,
-            CONTENT_WIDTH,
-            22,
-        )?;
-        let launcher = self
+        let preferences_exists = self
             .wizard
             .session
-            .launcher_executable
+            .preferences_ini
             .as_ref()
-            .map_or_else(String::new, |path| path.display().to_string());
-        self.create_edit(
-            parent,
-            &launcher,
-            Bounds::new(CONTENT_X, y + 24, CONTENT_WIDTH - 144, CONTROL_HEIGHT),
-            ID_LAUNCHER_PATH,
-            true,
-        )?;
-        self.create_button(
-            parent,
-            "Browse...",
-            ID_PREFERENCES_BROWSE_LAUNCHER,
-            CONTENT_X + CONTENT_WIDTH - 132,
-            y + 24,
-            114,
-        )?;
-        y += 59;
-        let open_label = if self.wizard.launcher_process.is_some() {
-            "Launcher is open"
+            .is_some_and(|path| path.is_file());
+        self.settings_file_found = preferences_exists;
+        let status_text = if preferences_exists {
+            "Settings file found. You can continue."
+        } else if self.wizard.session.preferences_ini.is_some() {
+            "Settings file not found yet."
         } else {
-            "Open launcher to create INI"
+            "Choose an existing settings file."
         };
-        let open_button = self.create_button(
+        self.create_control(
             parent,
-            open_label,
-            ID_PREFERENCES_OPEN_LAUNCHER,
-            CONTENT_X,
-            y,
-            220,
+            "STATIC",
+            status_text,
+            WS_CHILD | WS_VISIBLE,
+            Bounds::new(CONTENT_X, 205, CONTENT_WIDTH - 18, 26),
+            ID_SETTINGS_STATUS,
         )?;
-        let can_open = self
-            .wizard
-            .session
-            .launcher_executable
-            .as_ref()
-            .is_some_and(|path| path.is_file())
-            && self.wizard.launcher_process.is_none();
-        unsafe {
-            EnableWindow(open_button, i32::from(can_open));
+
+        if !preferences_exists {
+            let instruction = if self.wizard.launcher_process.is_some() {
+                "Finish the game's initial setup and close the launcher. This page checks again automatically."
+            } else if self.wizard.session.launcher_executable.is_some() {
+                "Open the official launcher to create this file. We will check again when it closes."
+            } else {
+                "No official launcher is selected. Browse to one below, or browse for an existing settings file."
+            };
+            self.create_label(parent, instruction, CONTENT_X, 233, CONTENT_WIDTH - 18, 44)?;
+            self.create_label(parent, "Official launcher", CONTENT_X, 286, 220, 22)?;
+            let launcher = self
+                .wizard
+                .session
+                .launcher_executable
+                .as_ref()
+                .map_or_else(String::new, |path| path.display().to_string());
+            if launcher.is_empty() {
+                self.create_label(
+                    parent,
+                    "No launcher selected",
+                    CONTENT_X,
+                    309,
+                    CONTENT_WIDTH - 144,
+                    28,
+                )?;
+            } else {
+                self.create_edit(
+                    parent,
+                    &launcher,
+                    Bounds::new(CONTENT_X, 309, CONTENT_WIDTH - 144, CONTROL_HEIGHT),
+                    ID_LAUNCHER_PATH,
+                    true,
+                )?;
+            }
+            self.create_button(
+                parent,
+                "Browse launcher...",
+                ID_PREFERENCES_BROWSE_LAUNCHER,
+                CONTENT_X + CONTENT_WIDTH - 132,
+                309,
+                114,
+            )?;
+            let open_label = if self.wizard.launcher_process.is_some() {
+                "Launcher is open"
+            } else {
+                "Open official launcher"
+            };
+            let open_button = self.create_button(
+                parent,
+                open_label,
+                ID_PREFERENCES_OPEN_LAUNCHER,
+                CONTENT_X,
+                353,
+                220,
+            )?;
+            let can_open = self
+                .wizard
+                .session
+                .launcher_executable
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+                && self.wizard.launcher_process.is_none();
+            unsafe {
+                EnableWindow(open_button, i32::from(can_open));
+            }
+            self.create_button(
+                parent,
+                "Check again",
+                ID_PREFERENCES_SCAN_INI,
+                CONTENT_X + 236,
+                353,
+                150,
+            )?;
+            self.create_label(
+                parent,
+                "Next becomes available when the settings file exists.",
+                CONTENT_X,
+                397,
+                CONTENT_WIDTH - 18,
+                32,
+            )?;
         }
 
         self.create_button(parent, "Back", ID_BACK, CONTENT_X, 557, 112)?;
         let next = self.create_button(parent, "Next", ID_NEXT, CONTENT_X + 476, 557, 130)?;
-        let can_continue = self.wizard.page_is_complete(Page::Preferences)
-            && (self.wizard.session.selected_profile_id.is_some()
-                || !self.wizard.custom_game_name.trim().is_empty());
         unsafe {
-            EnableWindow(next, i32::from(can_continue));
+            EnableWindow(
+                next,
+                i32::from(self.wizard.page_is_complete(Page::SettingsFile)),
+            );
         }
         Ok(())
     }
@@ -678,30 +757,34 @@ impl WindowState {
             .game_name
             .clone()
             .unwrap_or_else(|| "Custom game".to_owned());
-        self.create_label(parent, &game_name, CONTENT_X, 168, CONTENT_WIDTH - 18, 32)?;
+        self.create_edit(
+            parent,
+            &game_name,
+            Bounds::new(CONTENT_X, 168, CONTENT_WIDTH - 18, CONTROL_HEIGHT),
+            ID_GAME_NAME,
+            true,
+        )?;
         self.create_label(parent, "Launch target", CONTENT_X, 220, 180, 22)?;
-        self.create_label(
+        self.create_edit(
             parent,
             &self.wizard.session.target_executable.as_ref().map_or_else(
                 || "Not selected".to_owned(),
                 |path| path.display().to_string(),
             ),
-            CONTENT_X,
-            243,
-            CONTENT_WIDTH - 18,
-            40,
+            Bounds::new(CONTENT_X, 243, CONTENT_WIDTH - 18, CONTROL_HEIGHT),
+            ID_TARGET_PATH,
+            true,
         )?;
-        self.create_label(parent, "Preferences file", CONTENT_X, 305, 180, 22)?;
-        self.create_label(
+        self.create_label(parent, "Settings file", CONTENT_X, 305, 180, 22)?;
+        self.create_edit(
             parent,
             &self.wizard.session.preferences_ini.as_ref().map_or_else(
                 || "Not selected".to_owned(),
                 |path| path.display().to_string(),
             ),
-            CONTENT_X,
-            328,
-            CONTENT_WIDTH - 18,
-            42,
+            Bounds::new(CONTENT_X, 328, CONTENT_WIDTH - 18, CONTROL_HEIGHT),
+            ID_INI_PATH,
+            true,
         )?;
         self.create_label(
             parent,
@@ -775,7 +858,7 @@ impl WindowState {
             parent,
             "BUTTON",
             text,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
             Bounds::new(x, y, width, CONTROL_HEIGHT),
             id,
         )
@@ -829,12 +912,11 @@ impl WindowState {
                 "Windows could not create the {class_name} control."
             ));
         }
-        let font = unsafe { GetStockObject(DEFAULT_GUI_FONT) };
         unsafe {
             SendMessageW(
                 control,
                 windows_sys::Win32::UI::WindowsAndMessaging::WM_SETFONT,
-                font as usize,
+                self.font as usize,
                 1,
             );
         }
@@ -884,6 +966,7 @@ impl WindowState {
             ID_GAME_CONTINUE => self.continue_game(),
             ID_GAME_MANUAL => self.wizard.choose_manual(),
             ID_GAME_CUSTOM => self.wizard.choose_custom_game(),
+            ID_GAME_BACK_CUSTOM => self.wizard.return_to_game_selection(),
             ID_PREFERENCES_BROWSE_GAME => self.wizard.browse_game_directory(),
             ID_PREFERENCES_BROWSE_INI => self.wizard.browse_ini(),
             ID_PREFERENCES_SCAN_INI => self.wizard.refresh_ini(),
@@ -910,6 +993,10 @@ impl WindowState {
     }
 
     fn continue_game(&mut self) {
+        if self.wizard.is_custom_game_selected() {
+            self.wizard.advance_from_game();
+            return;
+        }
         if self.wizard.session.step == SetupStep::DetectedGame {
             self.wizard.continue_with_detected_game();
             return;
@@ -923,13 +1010,16 @@ impl WindowState {
         };
         self.wizard
             .choose_profile(&option.profile_id, option.detected);
+        if option.detected && self.wizard.session.step == SetupStep::DetectedGame {
+            self.wizard.continue_with_detected_game();
+        }
     }
 
     fn go_back(&mut self) {
         let previous = match self.wizard.current_page() {
             Page::Game => return,
-            Page::Preferences => Page::Game,
-            Page::LaunchTarget => Page::Preferences,
+            Page::SettingsFile => Page::Game,
+            Page::LaunchTarget => Page::SettingsFile,
             Page::Review => Page::LaunchTarget,
         };
         self.wizard.visit(previous);
@@ -938,7 +1028,7 @@ impl WindowState {
     fn go_next(&mut self) {
         match self.wizard.current_page() {
             Page::Game => self.continue_game(),
-            Page::Preferences => self.wizard.advance_from_preferences(),
+            Page::SettingsFile => self.wizard.advance_from_settings_file(),
             Page::LaunchTarget => {
                 if let Some(candidate) = self
                     .selected_target_index
@@ -955,19 +1045,17 @@ impl WindowState {
 
     fn update_action_enabled(&self) {
         let next_enabled = match self.wizard.current_page() {
-            Page::Preferences => {
-                self.wizard.page_is_complete(Page::Preferences)
-                    && (self.wizard.session.selected_profile_id.is_some()
-                        || !self.wizard.custom_game_name.trim().is_empty())
-            }
+            Page::SettingsFile => self.wizard.page_is_complete(Page::SettingsFile),
             Page::LaunchTarget => {
                 self.selected_target_index.is_some()
                     || self.wizard.page_is_complete(Page::LaunchTarget)
             }
             _ => false,
         };
-        let game_continue_enabled = self.wizard.session.step == SetupStep::DetectedGame
-            || self.selected_game_index.is_some();
+        let game_continue_enabled = self.wizard.session.game_directory.is_dir()
+            && (self.wizard.session.step == SetupStep::DetectedGame
+                || self.wizard.is_custom_game_selected()
+                || self.selected_game_index.is_some());
         for control in &self.controls {
             let id = unsafe { GetDlgCtrlID(*control) };
             if id == i32::from(ID_NEXT) {
@@ -1004,6 +1092,30 @@ impl WindowState {
         }
     }
 
+    fn refresh_appearance(&mut self, hwnd: HWND) {
+        match Theme::load() {
+            Ok(theme) => self.theme = theme,
+            Err(error) => {
+                self.wizard
+                    .set_error(format!("Windows appearance could not be read: {error}."));
+                self.rebuild_or_fail(hwnd);
+                return;
+            }
+        }
+        self.apply_appearance(hwnd);
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, null(), 1);
+            windows_sys::Win32::Graphics::Gdi::RedrawWindow(
+                hwnd,
+                null(),
+                null_mut(),
+                windows_sys::Win32::Graphics::Gdi::RDW_INVALIDATE
+                    | windows_sys::Win32::Graphics::Gdi::RDW_ALLCHILDREN
+                    | windows_sys::Win32::Graphics::Gdi::RDW_ERASE,
+            );
+        }
+    }
+
     fn rebuild_or_fail(&mut self, hwnd: HWND) {
         if let Err(error) = self.rebuild_controls(hwnd) {
             self.fatal_error = Some(error.clone());
@@ -1028,7 +1140,7 @@ impl WindowState {
             return;
         }
         unsafe {
-            FillRect(hdc, &rect, GetSysColorBrush(COLOR_WINDOW));
+            FillRect(hdc, &rect, self.theme.window_brush);
         }
         let sidebar = RECT {
             left: 0,
@@ -1037,7 +1149,7 @@ impl WindowState {
             bottom: rect.bottom,
         };
         unsafe {
-            FillRect(hdc, &sidebar, GetSysColorBrush(COLOR_BTNFACE));
+            FillRect(hdc, &sidebar, self.theme.sidebar_brush);
         }
         self.paint_brand(hdc);
         self.paint_page_header(hdc);
@@ -1047,10 +1159,7 @@ impl WindowState {
     }
 
     fn paint_brand(&self, hdc: HDC) {
-        let accent = unsafe { GetSysColor(COLOR_HIGHLIGHT) };
-        let accent_text = unsafe { GetSysColor(COLOR_HIGHLIGHTTEXT) };
-        let window_text = unsafe { GetSysColor(COLOR_WINDOWTEXT) };
-        draw_monitor_mark(hdc, 25, 32, accent, accent_text);
+        draw_monitor_mark(hdc, 25, 32, self.theme.accent, self.theme.accent_text);
         draw_bold_text(
             hdc,
             "Bethesda",
@@ -1060,8 +1169,9 @@ impl WindowState {
                 right: SIDEBAR_WIDTH - 18,
                 bottom: 118,
             },
-            window_text,
+            self.theme.text,
             19,
+            self.font,
         );
         draw_bold_text(
             hdc,
@@ -1072,8 +1182,9 @@ impl WindowState {
                 right: SIDEBAR_WIDTH - 12,
                 bottom: 145,
             },
-            window_text,
+            self.theme.text,
             15,
+            self.font,
         );
         draw_text(
             hdc,
@@ -1084,8 +1195,9 @@ impl WindowState {
                 right: SIDEBAR_WIDTH - 18,
                 bottom: 178,
             },
-            unsafe { GetSysColor(COLOR_GRAYTEXT) },
+            self.theme.muted,
             windows_sys::Win32::Graphics::Gdi::DT_LEFT,
+            self.font,
         );
         let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
         draw_text(
@@ -1097,8 +1209,9 @@ impl WindowState {
                 right: SIDEBAR_WIDTH - 16,
                 bottom: CLIENT_HEIGHT - 10,
             },
-            unsafe { GetSysColor(COLOR_GRAYTEXT) },
+            self.theme.muted,
             windows_sys::Win32::Graphics::Gdi::DT_LEFT,
+            self.font,
         );
     }
 
@@ -1118,7 +1231,7 @@ impl WindowState {
         } else {
             match self.wizard.current_page() {
                 Page::Game => "STEP 1 OF 4",
-                Page::Preferences => "STEP 2 OF 4",
+                Page::SettingsFile => "STEP 2 OF 4",
                 Page::LaunchTarget => "STEP 3 OF 4",
                 Page::Review => "STEP 4 OF 4",
             }
@@ -1132,9 +1245,10 @@ impl WindowState {
                 right: CONTENT_X + CONTENT_WIDTH,
                 bottom: 37,
             },
-            unsafe { GetSysColor(COLOR_HIGHLIGHT) },
+            self.theme.accent,
             windows_sys::Win32::Graphics::Gdi::DT_LEFT
                 | windows_sys::Win32::Graphics::Gdi::DT_SINGLELINE,
+            self.font,
         );
         draw_bold_text(
             hdc,
@@ -1145,8 +1259,9 @@ impl WindowState {
                 right: CONTENT_X + CONTENT_WIDTH,
                 bottom: 74,
             },
-            unsafe { GetSysColor(COLOR_WINDOWTEXT) },
+            self.theme.text,
             25,
+            self.font,
         );
         draw_text(
             hdc,
@@ -1157,9 +1272,10 @@ impl WindowState {
                 right: CONTENT_X + CONTENT_WIDTH,
                 bottom: 111,
             },
-            unsafe { GetSysColor(COLOR_GRAYTEXT) },
+            self.theme.muted,
             windows_sys::Win32::Graphics::Gdi::DT_LEFT
                 | windows_sys::Win32::Graphics::Gdi::DT_WORDBREAK,
+            self.font,
         );
     }
 
@@ -1174,13 +1290,13 @@ impl WindowState {
         let enabled = self.wizard.can_visit(page);
         let hdc = item.hDC;
         let rect = item.rcItem;
-        let accent = unsafe { GetSysColor(COLOR_HIGHLIGHT) };
+        let accent = self.theme.accent;
         let text = if active {
-            unsafe { GetSysColor(COLOR_HIGHLIGHTTEXT) }
+            self.theme.accent_text
         } else if enabled {
-            unsafe { GetSysColor(COLOR_WINDOWTEXT) }
+            self.theme.text
         } else {
-            unsafe { GetSysColor(COLOR_GRAYTEXT) }
+            self.theme.muted
         };
         if active {
             let brush = unsafe { CreateSolidBrush(accent) };
@@ -1201,12 +1317,12 @@ impl WindowState {
         let circle_brush = if active || complete {
             unsafe { CreateSolidBrush(accent) }
         } else {
-            unsafe { GetSysColorBrush(COLOR_BTNFACE) }
+            self.theme.sidebar_brush
         };
         let pen_color = if active || complete {
             accent
         } else {
-            unsafe { GetSysColor(COLOR_GRAYTEXT) }
+            self.theme.muted
         };
         let pen = unsafe { CreatePen(PS_SOLID, 1, pen_color) };
         let old_pen = unsafe { SelectObject(hdc, pen as _) };
@@ -1221,9 +1337,12 @@ impl WindowState {
             );
             SelectObject(hdc, old_pen);
             SelectObject(hdc, old_brush);
+            if active || complete {
+                DeleteObject(circle_brush as _);
+            }
         }
         if complete {
-            let check_pen = unsafe { CreatePen(PS_SOLID, 2, GetSysColor(COLOR_HIGHLIGHTTEXT)) };
+            let check_pen = unsafe { CreatePen(PS_SOLID, 2, self.theme.accent_text) };
             let old = unsafe { SelectObject(hdc, check_pen as _) };
             unsafe {
                 MoveToEx(hdc, center_x - 6, center_y, null_mut());
@@ -1242,14 +1361,11 @@ impl WindowState {
                     right: center_x + 9,
                     bottom: center_y + 10,
                 },
-                if active {
-                    unsafe { GetSysColor(COLOR_HIGHLIGHTTEXT) }
-                } else {
-                    text
-                },
+                if active { self.theme.accent_text } else { text },
                 windows_sys::Win32::Graphics::Gdi::DT_CENTER
                     | windows_sys::Win32::Graphics::Gdi::DT_VCENTER
                     | windows_sys::Win32::Graphics::Gdi::DT_SINGLELINE,
+                self.font,
             );
         }
         draw_text(
@@ -1265,6 +1381,7 @@ impl WindowState {
             windows_sys::Win32::Graphics::Gdi::DT_LEFT
                 | windows_sys::Win32::Graphics::Gdi::DT_VCENTER
                 | windows_sys::Win32::Graphics::Gdi::DT_SINGLELINE,
+            self.font,
         );
         if item.itemState & ODS_FOCUS != 0 {
             let focus_rect = rect;
@@ -1274,9 +1391,80 @@ impl WindowState {
         }
         unsafe {
             DeleteObject(pen as _);
-            if active || complete {
-                DeleteObject(circle_brush as _);
+        }
+    }
+
+    fn draw_button(&self, item: &DRAWITEMSTRUCT) {
+        let hdc = item.hDC;
+        let rect = item.rcItem;
+        let disabled = item.itemState & ODS_DISABLED != 0;
+        let selected = item.itemState & ODS_SELECTED != 0;
+        let id = item.CtlID as u16;
+        let primary = matches!(
+            id,
+            ID_GAME_CONTINUE | ID_RESUME | ID_NEXT | ID_SAVE | ID_PREFERENCES_OPEN_LAUNCHER
+        );
+        let fill = if primary && !disabled {
+            self.theme.accent
+        } else if selected && !disabled {
+            self.theme.input
+        } else {
+            self.theme.button
+        };
+        let text = if primary && !disabled {
+            self.theme.accent_text
+        } else if disabled {
+            self.theme.muted
+        } else {
+            self.theme.text
+        };
+        let brush = unsafe { CreateSolidBrush(fill) };
+        let pen = unsafe { CreatePen(PS_SOLID, 1, self.theme.border) };
+        let old_brush = unsafe { SelectObject(hdc, brush as _) };
+        let old_pen = unsafe { SelectObject(hdc, pen as _) };
+        unsafe {
+            RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, 8, 8);
+            SelectObject(hdc, old_pen);
+            SelectObject(hdc, old_brush);
+            DeleteObject(brush as _);
+            DeleteObject(pen as _);
+        }
+
+        draw_text(
+            hdc,
+            &window_text(item.hwndItem),
+            RECT {
+                left: rect.left + 8,
+                top: rect.top + 2,
+                right: rect.right - 8,
+                bottom: rect.bottom - 2,
+            },
+            text,
+            windows_sys::Win32::Graphics::Gdi::DT_CENTER
+                | windows_sys::Win32::Graphics::Gdi::DT_VCENTER
+                | windows_sys::Win32::Graphics::Gdi::DT_SINGLELINE,
+            self.font,
+        );
+        if item.itemState & ODS_FOCUS != 0 {
+            unsafe {
+                DrawFocusRect(
+                    hdc,
+                    &RECT {
+                        left: rect.left + 4,
+                        top: rect.top + 4,
+                        right: rect.right - 4,
+                        bottom: rect.bottom - 4,
+                    },
+                );
             }
+        }
+    }
+}
+
+impl Drop for WindowState {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteObject(self.font as _);
         }
     }
 }
@@ -1291,10 +1479,14 @@ unsafe extern "system" fn window_proc(
         let create = unsafe {
             &*(lparam as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW)
         };
+        let result = unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+        if result == 0 {
+            return 0;
+        }
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
         }
-        return 1;
+        return result;
     }
     let pointer = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowState };
     if pointer.is_null() {
@@ -1315,7 +1507,13 @@ unsafe extern "system" fn window_proc(
         WM_DRAWITEM => {
             if lparam != 0 {
                 let item = unsafe { &*(lparam as *const DRAWITEMSTRUCT) };
-                state.draw_step_button(item);
+                if (u32::from(STEP_CONTROL_BASE)..u32::from(STEP_CONTROL_BASE + 4))
+                    .contains(&item.CtlID)
+                {
+                    state.draw_step_button(item);
+                } else {
+                    state.draw_button(item);
+                }
                 1
             } else {
                 0
@@ -1323,20 +1521,47 @@ unsafe extern "system" fn window_proc(
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let hdc = wparam as HDC;
+            let control = lparam as HWND;
+            let control_id = if control.is_null() {
+                0
+            } else {
+                unsafe { GetDlgCtrlID(control) }
+            };
             unsafe {
-                SetBkMode(hdc, TRANSPARENT as i32);
-                let color = if message == WM_CTLCOLORSTATIC
-                    && lparam != 0
-                    && GetDlgCtrlID(lparam as HWND) == i32::from(ID_STATUS)
-                    && state.status_is_error
-                {
-                    rgb(175, 45, 45)
+                if message == WM_CTLCOLORSTATIC {
+                    SetBkMode(hdc, TRANSPARENT as i32);
                 } else {
-                    GetSysColor(COLOR_WINDOWTEXT)
+                    SetBkMode(hdc, windows_sys::Win32::Graphics::Gdi::OPAQUE as i32);
+                    SetBkColor(hdc, state.theme.input);
+                }
+                let color = if control_id == i32::from(ID_STATUS) && state.status_is_error {
+                    state.theme.error
+                } else if control_id == i32::from(ID_SETTINGS_STATUS) {
+                    if state.settings_file_found {
+                        state.theme.success
+                    } else {
+                        state.theme.warning
+                    }
+                } else if control_id == i32::from(ID_GAME_NAME)
+                    && message == WM_CTLCOLOREDIT
+                    && (GetWindowLongPtrW(control, GWL_STYLE) as u32 & ES_READONLY as u32) != 0
+                {
+                    state.theme.accent
+                } else {
+                    state.theme.text
                 };
                 SetTextColor(hdc, color);
-                GetSysColorBrush(COLOR_WINDOW) as LRESULT
+                if message == WM_CTLCOLORSTATIC {
+                    state.theme.window_brush as LRESULT
+                } else {
+                    state.theme.input_brush as LRESULT
+                }
             }
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            let result = unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+            state.refresh_appearance(hwnd);
+            result
         }
         WM_PAINT => {
             state.paint_shell(hwnd);
@@ -1401,16 +1626,24 @@ fn draw_monitor_mark(hdc: HDC, x: i32, y: i32, accent: u32, foreground: u32) {
     }
 }
 
-fn draw_text(hdc: HDC, text: &str, mut rect: RECT, color: u32, format: u32) {
+fn draw_text(hdc: HDC, text: &str, mut rect: RECT, color: u32, format: u32, font: HFONT) {
+    let old_font = unsafe { SelectObject(hdc, font as _) };
+    draw_text_with_current_font(hdc, text, &mut rect, color, format);
+    unsafe {
+        SelectObject(hdc, old_font);
+    }
+}
+
+fn draw_text_with_current_font(hdc: HDC, text: &str, rect: &mut RECT, color: u32, format: u32) {
     let text = wide(text);
     unsafe {
         SetBkMode(hdc, TRANSPARENT as i32);
         SetTextColor(hdc, color);
-        DrawTextW(hdc, text.as_ptr(), -1, &mut rect, format);
+        DrawTextW(hdc, text.as_ptr(), -1, rect, format);
     }
 }
 
-fn draw_bold_text(hdc: HDC, text: &str, rect: RECT, color: u32, height: i32) {
+fn draw_bold_text(hdc: HDC, text: &str, mut rect: RECT, color: u32, height: i32, base_font: HFONT) {
     let face = wide("Segoe UI");
     let font = unsafe {
         CreateFontW(
@@ -1430,21 +1663,12 @@ fn draw_bold_text(hdc: HDC, text: &str, rect: RECT, color: u32, height: i32) {
             face.as_ptr(),
         )
     };
-    if font.is_null() {
-        draw_text(
-            hdc,
-            text,
-            rect,
-            color,
-            windows_sys::Win32::Graphics::Gdi::DT_LEFT,
-        );
-        return;
-    }
-    let old_font = unsafe { SelectObject(hdc, font as _) };
-    draw_text(
+    let selected_font = if font.is_null() { base_font } else { font };
+    let old_font = unsafe { SelectObject(hdc, selected_font as _) };
+    draw_text_with_current_font(
         hdc,
         text,
-        rect,
+        &mut rect,
         color,
         windows_sys::Win32::Graphics::Gdi::DT_LEFT
             | windows_sys::Win32::Graphics::Gdi::DT_VCENTER
@@ -1452,7 +1676,9 @@ fn draw_bold_text(hdc: HDC, text: &str, rect: RECT, color: u32, height: i32) {
     );
     unsafe {
         SelectObject(hdc, old_font);
-        DeleteObject(font as _);
+        if !font.is_null() {
+            DeleteObject(font as _);
+        }
     }
 }
 
@@ -1486,8 +1712,4 @@ fn wide(text: &str) -> Vec<u16> {
 
 fn resource_ordinal(id: u16) -> *const u16 {
     std::ptr::without_provenance::<u16>(usize::from(id))
-}
-
-fn rgb(red: u8, green: u8, blue: u8) -> u32 {
-    red as u32 | ((green as u32) << 8) | ((blue as u32) << 16)
 }
