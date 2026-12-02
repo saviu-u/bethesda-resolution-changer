@@ -31,7 +31,7 @@ Profiles are maintained in [`../data/games.json`](../data/games.json) and embedd
 
 ## Release process
 
-Pull requests and pushes to `master` run formatting, Clippy, tests, and a Windows x64 release build. To publish a release:
+Pull requests and pushes to `master` run formatting, Clippy, tests, and a Windows x64 release build. Non-tag builds upload the executable as a 14-day Actions artifact for testing. To publish a release:
 
 1. Set the package version in `Cargo.toml`.
 2. Add a matching `## [version]` section to `CHANGELOG.md`.
