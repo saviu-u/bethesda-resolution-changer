@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use super::state::{Page, SetupWizard};
 use super::theme::{self, Theme};
 use crate::config::SetupStep;
-use crate::detection::{LaunchCandidate, TargetKind};
+use crate::detection::{LaunchCandidate, TargetKind, include_selected_candidate};
 
 const CLASS_NAME: &str = "BethesdaResolutionChangerSetup";
 const WINDOW_TITLE: &str = "Bethesda Resolution Changer";
@@ -450,6 +450,9 @@ impl WindowState {
                         self.selected_game_index = Some(index);
                     }
                 }
+                if self.selected_game_index.is_none() {
+                    self.selected_game_index = options.iter().position(|option| option.detected);
+                }
                 self.game_options = options;
                 self.game_list = list;
                 if let Some(index) = self.selected_game_index {
@@ -617,7 +620,17 @@ impl WindowState {
                 Vec::new()
             }
         };
-        self.target_candidates = candidates;
+        let selected_candidate = self
+            .wizard
+            .session
+            .target_executable
+            .as_ref()
+            .zip(self.wizard.session.target_kind.as_ref())
+            .map(|(path, kind)| LaunchCandidate {
+                path: path.clone(),
+                kind: kind.clone(),
+            });
+        self.target_candidates = include_selected_candidate(candidates, selected_candidate);
         let rows = self.target_rows();
         if rows.is_empty() {
             self.create_label(
@@ -760,22 +773,22 @@ impl WindowState {
         )?;
         self.create_label(
             parent,
-            "Save setup only stores your choices. The resolution is updated the next time you run this app.",
+            "Save keeps your choices for next time. Save and Launch updates the resolution and starts the selected target now.",
             CONTENT_X,
             402,
             CONTENT_WIDTH - 18,
             48,
         )?;
         self.create_button(parent, "Back", ID_BACK, CONTENT_X, 557, 112)?;
-        self.create_button(parent, "Save & launch", ID_SAVE, CONTENT_X + 424, 557, 208)?;
         self.create_button(
             parent,
-            "Save setup only",
-            ID_SAVE_ONLY,
-            CONTENT_X + 260,
+            "Save and Launch",
+            ID_SAVE,
+            CONTENT_X + 424,
             557,
-            154,
+            208,
         )?;
+        self.create_button(parent, "Save", ID_SAVE_ONLY, CONTENT_X + 260, 557, 154)?;
         Ok(())
     }
 
@@ -946,7 +959,10 @@ impl WindowState {
             ID_PREFERENCES_BROWSE_GAME => self.wizard.browse_game_directory(),
             ID_PREFERENCES_BROWSE_INI => self.wizard.browse_ini(),
             ID_SETTINGS_CHECK_AGAIN => self.wizard.refresh_ini(),
-            ID_TARGET_BROWSE => self.wizard.browse_target(),
+            ID_TARGET_BROWSE => {
+                let candidates = self.target_candidates.clone();
+                self.wizard.browse_target(&candidates);
+            }
             ID_BACK => self.go_back(),
             ID_NEXT => self.go_next(),
             ID_SAVE => self.wizard.finish_setup(true),

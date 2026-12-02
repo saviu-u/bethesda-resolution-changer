@@ -80,7 +80,7 @@ Options:
 
 With no options, update the configured game's resolution and launch it.
 GAME_ARGUMENTS are passed to the configured launch target.
-Choose Save setup only to save without launching now.";
+Choose Save to save without launching now.";
 
 struct CommandLineArguments {
     help_requested: bool,

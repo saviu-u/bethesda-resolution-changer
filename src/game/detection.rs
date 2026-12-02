@@ -88,6 +88,19 @@ pub fn unambiguous_candidate(candidates: &[LaunchCandidate]) -> Option<&LaunchCa
     (candidates.len() == 1).then(|| &candidates[0])
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn include_selected_candidate(
+    mut candidates: Vec<LaunchCandidate>,
+    selected: Option<LaunchCandidate>,
+) -> Vec<LaunchCandidate> {
+    if let Some(selected) = selected
+        && !candidates.contains(&selected)
+    {
+        candidates.push(selected);
+    }
+    candidates
+}
+
 /// Scans one game folder and returns all catalog profiles with matching files.
 ///
 /// The scan is not recursive and does not validate the executable contents; it
@@ -289,6 +302,34 @@ mod tests {
             ])
             .is_none()
         );
+    }
+
+    #[test]
+    fn selected_manual_target_is_available_in_the_launch_target_list() {
+        let detected = LaunchCandidate {
+            kind: TargetKind::GameExecutable,
+            path: PathBuf::from("/game/fallout4.exe"),
+        };
+        let manual = LaunchCandidate {
+            kind: TargetKind::Manual,
+            path: PathBuf::from("/custom/alternate.exe"),
+        };
+
+        let candidates = include_selected_candidate(vec![detected.clone()], Some(manual.clone()));
+
+        assert_eq!(candidates, [detected, manual]);
+    }
+
+    #[test]
+    fn already_detected_selected_target_is_not_duplicated() {
+        let selected = LaunchCandidate {
+            kind: TargetKind::GameExecutable,
+            path: PathBuf::from("/game/fallout4.exe"),
+        };
+
+        let candidates = include_selected_candidate(vec![selected.clone()], Some(selected.clone()));
+
+        assert_eq!(candidates, [selected]);
     }
 
     #[test]

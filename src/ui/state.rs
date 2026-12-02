@@ -229,7 +229,7 @@ impl SetupWizard {
             self.catalog.games.iter().collect()
         };
 
-        profiles
+        let mut options: Vec<GameOption> = profiles
             .into_iter()
             .map(|profile| GameOption {
                 profile_id: profile.id.clone(),
@@ -239,7 +239,9 @@ impl SetupWizard {
                     .iter()
                     .any(|game| game.profile_id.eq_ignore_ascii_case(&profile.id)),
             })
-            .collect()
+            .collect();
+        options.sort_by_key(|option| !option.detected);
+        options
     }
 
     pub(super) fn set_error(&mut self, message: impl Into<String>) {
@@ -498,18 +500,27 @@ impl SetupWizard {
     }
 
     pub(super) fn select_target(&mut self, candidate: LaunchCandidate) {
+        let executable = candidate.path.file_name().map_or_else(
+            || candidate.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
         self.session.target_executable = Some(candidate.path);
         self.session.target_kind = Some(candidate.kind);
-        self.set_status("Launch target selected.");
+        self.set_status(format!("Launch target selected: {executable}"));
         self.persist_session();
     }
 
-    pub(super) fn browse_target(&mut self) {
+    pub(super) fn browse_target(&mut self, candidates: &[LaunchCandidate]) {
         if let Some(path) = self.pick_file("Select an executable to launch", "exe") {
-            self.select_target(LaunchCandidate {
-                path,
-                kind: TargetKind::Manual,
-            });
+            let candidate = candidates
+                .iter()
+                .find(|candidate| candidate.path == path)
+                .cloned()
+                .unwrap_or(LaunchCandidate {
+                    path,
+                    kind: TargetKind::Manual,
+                });
+            self.select_target(candidate);
         }
     }
 
