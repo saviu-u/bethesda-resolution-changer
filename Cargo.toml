@@ -1,0 +1,21 @@
+[package]
+name = "bethesda-resolution-changer"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Set Bethesda game resolution from the current display before launch"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.32", default-features = false, features = ["default_fonts", "glow"] }
+rfd = "0.15"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "z"
+panic = "abort"
+strip = true

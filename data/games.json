@@ -1,0 +1,107 @@
+{
+  "format_version": 1,
+  "games": [
+    {
+      "id": "oblivion",
+      "name": "The Elder Scrolls IV: Oblivion",
+      "game_executables": ["Oblivion.exe"],
+      "launcher_executables": ["OblivionLauncher.exe"],
+      "script_extenders": [
+        { "name": "OBSE", "executables": ["obse_loader.exe"] }
+      ],
+      "preferences_ini": "My Games/Oblivion/Oblivion.ini",
+      "display_section": "Display",
+      "width_key": "iSize W",
+      "height_key": "iSize H"
+    },
+    {
+      "id": "fallout-3",
+      "name": "Fallout 3",
+      "game_executables": ["Fallout3.exe"],
+      "launcher_executables": ["FalloutLauncher.exe"],
+      "script_extenders": [
+        { "name": "FOSE", "executables": ["fose_loader.exe"] }
+      ],
+      "preferences_ini": "My Games/Fallout3/FalloutPrefs.ini",
+      "display_section": "Display",
+      "width_key": "iSize W",
+      "height_key": "iSize H"
+    },
+    {
+      "id": "fallout-new-vegas",
+      "name": "Fallout: New Vegas",
+      "game_executables": ["FalloutNV.exe"],
+      "launcher_executables": ["FalloutNVLauncher.exe"],
+      "script_extenders": [
+        { "name": "NVSE", "executables": ["nvse_loader.exe"] }
+      ],
+      "preferences_ini": "My Games/FalloutNV/FalloutPrefs.ini",
+      "display_section": "Display",
+      "width_key": "iSize W",
+      "height_key": "iSize H"
+    },
+    {
+      "id": "skyrim-legacy",
+      "name": "The Elder Scrolls V: Skyrim (original)",
+      "game_executables": ["TESV.exe"],
+      "launcher_executables": ["SkyrimLauncher.exe"],
+      "script_extenders": [
+        { "name": "SKSE", "executables": ["skse_loader.exe"] }
+      ],
+      "preferences_ini": "My Games/Skyrim/SkyrimPrefs.ini",
+      "display_section": "Display",
+      "width_key": "iSize W",
+      "height_key": "iSize H"
+    },
+    {
+      "id": "skyrim-special-edition",
+      "name": "The Elder Scrolls V: Skyrim Special Edition / Anniversary Edition",
+      "game_executables": ["SkyrimSE.exe"],
+      "launcher_executables": ["SkyrimSELauncher.exe"],
+      "script_extenders": [
+        { "name": "SKSE64", "executables": ["skse64_loader.exe"] }
+      ],
+      "preferences_ini": "My Games/Skyrim Special Edition/SkyrimPrefs.ini",
+      "display_section": "Display",
+      "width_key": "iSize W",
+      "height_key": "iSize H"
+    },
+    {
+      "id": "fallout-4",
+      "name": "Fallout 4",
+      "game_executables": ["Fallout4.exe"],
+      "launcher_executables": ["Fallout4Launcher.exe"],
+      "script_extenders": [
+        { "name": "F4SE", "executables": ["f4se_loader.exe"] }
+      ],
+      "preferences_ini": "My Games/Fallout4/Fallout4Prefs.ini",
+      "display_section": "Display",
+      "width_key": "iSize W",
+      "height_key": "iSize H"
+    },
+    {
+      "id": "fallout-76",
+      "name": "Fallout 76",
+      "game_executables": ["Fallout76.exe"],
+      "launcher_executables": [],
+      "script_extenders": [],
+      "preferences_ini": "My Games/Fallout 76/Fallout76Prefs.ini",
+      "display_section": "Display",
+      "width_key": "iSize W",
+      "height_key": "iSize H"
+    },
+    {
+      "id": "starfield",
+      "name": "Starfield",
+      "game_executables": ["Starfield.exe"],
+      "launcher_executables": ["StarfieldLauncher.exe"],
+      "script_extenders": [
+        { "name": "SFSE", "executables": ["sfse_loader.exe"] }
+      ],
+      "preferences_ini": "My Games/Starfield/StarfieldPrefs.ini",
+      "display_section": "Display",
+      "width_key": "iSize W",
+      "height_key": "iSize H"
+    }
+  ]
+}

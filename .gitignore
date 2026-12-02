@@ -1,4 +1,4 @@
-bin/
-obj/
-
-/skyrim_resolution_changer.ini
+/target/
+/dist/
+/bin/
+/obj/
