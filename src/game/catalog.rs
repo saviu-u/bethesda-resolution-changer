@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-const EMBEDDED_CATALOG: &str = include_str!("../data/games.json");
+const EMBEDDED_CATALOG: &str = include_str!("../../data/games.json");
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 /// A versioned list of supported game profiles.

@@ -80,6 +80,14 @@ impl DetectedGame {
     }
 }
 
+/// Returns the only candidate when a game folder has exactly one launch option.
+///
+/// Setup uses this to avoid choosing silently when both an extender and a
+/// game executable or launcher are available.
+pub fn unambiguous_candidate(candidates: &[LaunchCandidate]) -> Option<&LaunchCandidate> {
+    (candidates.len() == 1).then(|| &candidates[0])
+}
+
 /// Scans one game folder and returns all catalog profiles with matching files.
 ///
 /// The scan is not recursive and does not validate the executable contents; it
@@ -258,6 +266,29 @@ mod tests {
         );
         assert!(game.launcher().is_some());
         assert_eq!(game.candidates.len(), 3);
+    }
+
+    #[test]
+    fn only_a_single_launch_option_can_be_preselected() {
+        let candidate = LaunchCandidate {
+            kind: TargetKind::GameExecutable,
+            path: PathBuf::from("/game/fallout4.exe"),
+        };
+        assert_eq!(
+            unambiguous_candidate(std::slice::from_ref(&candidate)),
+            Some(&candidate)
+        );
+        assert!(unambiguous_candidate(&[]).is_none());
+        assert!(
+            unambiguous_candidate(&[
+                candidate,
+                LaunchCandidate {
+                    kind: TargetKind::ScriptExtender("F4SE".to_owned()),
+                    path: PathBuf::from("/game/f4se_loader.exe"),
+                },
+            ])
+            .is_none()
+        );
     }
 
     #[test]

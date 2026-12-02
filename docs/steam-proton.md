@@ -36,7 +36,7 @@ Run the wrapper directly or from a shortcut. Windows Steam's Launch Options fiel
 ## Setup notes
 
 - The app initially scans the folder containing the wrapper. Detection checks file names in that folder, not subfolders.
-- The recommended target order is script extender, game executable, then official launcher. The **Recommended setup** option requires a detected official launcher; Manual setup allows browsing for a target.
+- The launch step lists detected script extenders, game executables, and official launchers. If several are found, choose one explicitly; setup preselects a target only when there is exactly one. You can browse for an executable manually.
 - The selected preferences INI must exist before setup can finish. For a known profile, the wizard shows its expected Documents path. Use the launcher to generate a missing INI, scan again, or select another existing file.
 - Completed configuration is saved beside the app. An unfinished setup can be resumed. `-setup` starts over but keeps the previous completed configuration unless the new setup is saved successfully.
 - Before writing changed INI values, the app creates a `.bak` copy if one does not already exist. It preserves unrelated settings, comments, and line endings.

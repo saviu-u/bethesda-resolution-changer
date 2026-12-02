@@ -9,6 +9,7 @@ Updates a supported Bethesda game's resolution to match your primary display, th
 3. Run the app, choose a game, an existing preferences INI, and what to launch. Saving setup updates the resolution and starts your chosen target.
 4. Next time, run the same app to launch the game. Add `-setup` to run setup again.
 
+When multiple games or launch options are found, setup asks you to choose rather than guessing.
 The preferences INI must already exist. If it does not, use the game's launcher to generate it or select another existing INI.
 
 Supported games: Oblivion, Fallout 3, Fallout: New Vegas, Skyrim (original and Special/Anniversary Edition), Fallout 4, Fallout 76, and Starfield.

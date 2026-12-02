@@ -17,6 +17,13 @@ The Windows x64 release executable requires an MSVC build environment:
 mise exec -- cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
+## Source layout
+
+- `src/game/` owns Creation Engine profiles, executable detection, and INI updates.
+- `src/ui/` owns setup state and the native Windows wizard. It uses standard Win32 controls and GDI drawing, not an OpenGL or Direct3D renderer.
+- `src/platform/windows.rs` owns Windows Documents and display APIs; `src/app.rs` coordinates setup and game launch.
+- `assets/app-icon.svg` is the editable icon artwork. `build.rs` embeds its compiled Windows icon resource and the Common Controls manifest in MSVC builds.
+
 If rust-analyzer reports that it cannot load the standard library, install `rust-src` for the Rust 1.100.1 toolchain selected by mise. Get the host-specific toolchain name from `rustup toolchain list`, then run:
 
 ```sh
